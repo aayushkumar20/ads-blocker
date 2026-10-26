@@ -12,6 +12,14 @@ Blocks intrusive **in-app advertisements, video rewards, popups, web ads, and tr
 
 ---
 
+## App Preview (Real Screenshots)
+
+| iOS App (SwiftUI) | Android App (Kotlin & Material 3) |
+| :---: | :---: |
+| <img src="screenshots/ios_real_screenshot.png" width="300" alt="iOS Real App Screenshot" /> | <img src="screenshots/android_real_screenshot.png" width="300" alt="Android Real App Screenshot" /> |
+
+---
+
 ## Architecture: 100% On-Device • Zero Servers
 
 Unlike commercial VPN ad blockers that route your private internet traffic through third-party servers, **Ads Blocker runs 100% on your phone's local loopback interface**:
