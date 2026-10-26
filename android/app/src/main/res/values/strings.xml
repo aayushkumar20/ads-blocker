@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Ads Blocker</string>
+    <string name="header_subtitle">100% On-Device • Zero Server Logging</string>
+    <string name="status_protected">PROTECTION ACTIVE</string>
+    <string name="status_unprotected">PROTECTION OFF</string>
+    <string name="tap_to_activate">Tap to Activate Protection</string>
+    <string name="tap_to_deactivate">Tap to Deactivate</string>
+    <string name="stats_ads_blocked">Ads &amp; Trackers Blocked</string>
+    <string name="banking_shield_title">Banking Safe Mode</string>
+    <string name="banking_shield_desc">Direct bypass enabled for all banking &amp; payment apps</string>
+</resources>

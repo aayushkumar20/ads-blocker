@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_dark">#0B0E14</color>
+    <color name="card_bg">#151B26</color>
+    <color name="card_border">#222B3D</color>
+    <color name="accent_active">#00E676</color>
+    <color name="accent_active_glow">#3300E676</color>
+    <color name="accent_inactive">#4A5568</color>
+    <color name="accent_inactive_glow">#1A4A5568</color>
+    <color name="text_primary">#FFFFFF</color>
+    <color name="text_secondary">#8E9AA8</color>
+    <color name="shield_safe">#00B0FF</color>
+</resources>
