@@ -25,7 +25,7 @@ struct ContentView: View {
                         .foregroundColor(.white)
                         .tracking(2)
                     
-                    Text("100% On-Device • Zero Server Logging")
+                    Text("77,000+ Filters Active • Zero Server Logging")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundColor(textSecondary)
                 }

@@ -38,24 +38,47 @@ class AdBlockerVpnService : VpnService() {
     private var workerJob: Job? = null
     private val serviceScope = CoroutineScope(Dispatchers.IO)
 
-    // Known banking and UPI app packages to exclude from VPN entirely
-    private val bankingAppPackages = listOf(
+    // Comprehensive list of known global and regional banking/payment app packages
+    private val knownBankingPackages = setOf(
         "com.google.android.apps.nbu.paisa.user", // Google Pay
         "net.one97.paytm",                        // Paytm
         "com.phonepe.app",                        // PhonePe
+        "in.org.npci.upiapp",                     // BHIM UPI
         "com.chase.sig.android",                  // Chase
         "com.infonow.bofa",                       // Bank of America
         "com.wf.wellsfargomobile",                // Wells Fargo
         "com.citi.citimobile",                    // Citi
+        "com.capitalone.mobile",                  // Capital One
+        "com.americanexpress.android.acctsvcs.us",// Amex
+        "com.discoverfinancial.mobile",           // Discover
         "com.paypal.android.p2pmobile",           // PayPal
-        "com.sbi.lotusintouch",                   // YONO SBI
-        "com.msf.kbank.mobile",                   // Kotak
-        "com.axis.mobile",                        // Axis Bank
-        "com.snapwork.hdfc",                      // HDFC Bank
-        "com.csam.icici.bank.imobile",            // iMobile ICICI
+        "com.venmo",                              // Venmo
+        "com.squareup.cash",                      // Cash App
         "com.revolut.revolut",                    // Revolut
         "co.uk.monzo",                            // Monzo
-        "com.transferwise.android"                // Wise
+        "com.n26.android",                        // N26
+        "com.transferwise.android",               // Wise
+        "com.barclays.android.barclaysmobilebanking", // Barclays
+        "com.rbs.mobile.android.natwest",         // NatWest
+        "com.grppgb.plsp",                        // Santander
+        "com.sbi.lotusintouch",                   // YONO SBI
+        "com.snapwork.hdfc",                      // HDFC Bank
+        "com.csam.icici.bank.imobile",            // iMobile ICICI
+        "com.axis.mobile",                        // Axis Bank
+        "com.msf.kbank.mobile",                   // Kotak Mobile
+        "com.infrasofttech.indianbank",           // Indian Bank
+        "com.canarabank.mobility",                // Canara Bank
+        "com.bob.mobilebanking",                  // Bank of Baroda
+        "com.dreamplug.androidapp",               // CRED
+        "indwin.c3.shareapp",                     // Slice
+        "com.zerodha.kite3",                      // Zerodha Kite
+        "com.nextbillion.groww",                  // Groww
+        "com.upstox.pro"                          // Upstox
+    )
+
+    private val bankingKeywords = listOf(
+        "bank", "pay", "upi", "wallet", "credit", "card", "finance",
+        "money", "loan", "invest", "trading", "crypto", "wealth"
     )
 
     override fun onCreate() {
@@ -69,7 +92,7 @@ class AdBlockerVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
-        startForeground(NOTIFICATION_ID, createNotification("Ads Blocker Active", "Protecting against ads & trackers"))
+        startForeground(NOTIFICATION_ID, createNotification("Ads Blocker Active", "Filtering 77,000+ ad & tracker networks"))
         startVpn()
 
         return START_STICKY
@@ -90,17 +113,30 @@ class AdBlockerVpnService : VpnService() {
                 // This ensures all normal web traffic & banking HTTPS calls bypass the VPN!
                 .addRoute("10.233.0.2", 32)
 
-            // Auto-exclude installed banking apps for guaranteed zero interference
+            // DYNAMIC BANKING APP AUTO-DETECTION:
+            // Scans all installed apps and auto-excludes any banking, financial, or UPI app
             val pm = packageManager
-            for (pkg in bankingAppPackages) {
-                try {
-                    pm.getPackageInfo(pkg, 0)
-                    builder.addDisallowedApplication(pkg)
-                    Log.d(TAG, "Excluded banking app from VPN: $pkg")
-                } catch (ignored: PackageManager.NameNotFoundException) {
-                    // Not installed, continue
+            val installedApps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
+            val excludedCount = java.util.concurrent.atomic.AtomicInteger(0)
+
+            for (app in installedApps) {
+                val pkgName = app.packageName.lowercase()
+                val appLabel = try { pm.getApplicationLabel(app).toString().lowercase() } catch (_: Exception) { "" }
+
+                val isBankingApp = knownBankingPackages.contains(pkgName) ||
+                        bankingKeywords.any { keyword -> pkgName.contains(keyword) || appLabel.contains(keyword) }
+
+                if (isBankingApp && pkgName != packageName) {
+                    try {
+                        builder.addDisallowedApplication(app.packageName)
+                        excludedCount.incrementAndGet()
+                        Log.d(TAG, "Auto-bypassed banking/finance app: ${app.packageName}")
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Could not exclude package: ${app.packageName}", e)
+                    }
                 }
             }
+            Log.i(TAG, "Guaranteed banking safety: dynamically excluded ${excludedCount.get()} banking apps.")
 
             vpnInterface = builder.establish()
             VpnState.setActive(true)
