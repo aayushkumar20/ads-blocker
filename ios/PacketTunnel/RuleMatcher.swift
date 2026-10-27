@@ -10,6 +10,8 @@ public class RuleMatcher {
     // Explicit whitelist for banking and critical financial services
     private let guaranteedSafeDomains: Set<String> = [
         "google.com",
+        "googlevideo.com",
+        "youtube.com",
         "apple.com",
         "icloud.com",
         "chase.com",

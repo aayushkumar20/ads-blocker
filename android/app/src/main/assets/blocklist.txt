@@ -42320,7 +42320,6 @@ s.webtrends.com
 s.yieldmo.com
 s.yjtag.jp
 s.youmi.net
-s.youtube.com
 s.zkcdn.net
 s.zzcdn.me
 s0-2mdn-net.l.google.com
@@ -77033,10 +77032,6 @@ youseasky.com
 youshouldclick.us
 youtransfer.net
 youtube.112.2o7.net
-s2.youtube.com
-youtube-ui.l.google.com
-yt-video-ctr.l.google.com
-music-video-ctr.l.google.com
 youtuhe.com
 youunfold.info
 youvisit.fr

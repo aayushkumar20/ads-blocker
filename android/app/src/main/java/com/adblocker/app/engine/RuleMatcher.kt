@@ -19,6 +19,8 @@ class RuleMatcher private constructor() {
         "google.com",
         "gstatic.com",
         "googleapis.com",
+        "googlevideo.com",
+        "youtube.com",
         "apple.com",
         "icloud.com",
         "chase.com",
