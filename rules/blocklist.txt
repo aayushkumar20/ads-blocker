@@ -77033,7 +77033,10 @@ youseasky.com
 youshouldclick.us
 youtransfer.net
 youtube.112.2o7.net
-youtube.googleapis.com/ads
+s2.youtube.com
+youtube-ui.l.google.com
+yt-video-ctr.l.google.com
+music-video-ctr.l.google.com
 youtuhe.com
 youunfold.info
 youvisit.fr
