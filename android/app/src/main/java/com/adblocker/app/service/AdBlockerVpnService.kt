@@ -7,9 +7,11 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.provider.Telephony
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.adblocker.app.MainActivity
@@ -30,13 +32,100 @@ import java.nio.ByteBuffer
 
 /**
  * On-Device VpnService that captures ONLY local DNS requests and blocks ad networks.
- * Banking apps and normal web traffic remain completely direct and unaltered.
+ * Banking apps, Google Messages, SMS/MMS, and Carrier RCS bypass the VPN completely.
  */
 class AdBlockerVpnService : VpnService() {
 
     private var vpnInterface: ParcelFileDescriptor? = null
     private var workerJob: Job? = null
     private val serviceScope = CoroutineScope(Dispatchers.IO)
+
+    // Critical Messaging, SMS, RCS, Carrier Services, and Push notification packages that MUST NEVER pass through VPN
+    private val knownMessagingAndTelephonyPackages = setOf(
+        // Google Messages, Carrier RCS & Push notifications
+        "com.google.android.apps.messaging",        // Google Messages (Default RCS/SMS app)
+        "com.google.android.ims",                   // Carrier Services (RCS engine & Carrier Provisioning)
+        "com.google.android.gms",                   // Google Play Services (SMS Retriever API, 2FA prompts, FCM push)
+        "com.google.android.gsf",                   // Google Services Framework
+        "com.google.android.apps.carrier.carrierwifi", // Carrier Wi-Fi Calling & SMS
+        "com.google.android.partnersetup",          // Partner telephony setup
+
+        // Samsung Telephony & Messaging
+        "com.samsung.android.messaging",            // Samsung Messages
+        "com.sec.android.app.samsungapps",          // Samsung App store/services
+        "com.sec.imsservice",                       // Samsung IMS (VoLTE / VoWiFi / RCS)
+        "com.samsung.ims.smk",                      // Samsung IMS framework
+
+        // Core Android Telephony, SMS & System Messaging
+        "com.android.phone",                        // Phone & Telephony framework
+        "com.android.server.telecom",               // Telecom framework
+        "com.android.providers.telephony",          // Telephony Provider / SMS storage
+        "com.android.mms",                          // AOSP / OEM MMS & SMS app
+        "com.android.mms.service",                  // MMS System Service
+        "com.android.messaging",                    // Android Messaging app
+        "com.android.incallui",                     // In-call UI
+        "com.android.stk",                          // SIM Toolkit (Operator flash SMS / Bank OTP)
+        "com.android.stk2",                         // SIM Toolkit 2
+        "com.android.cellbroadcastreceiver",        // Emergency / critical government alerts
+        "com.google.android.cellbroadcastreceiver", // Google Emergency text alerts
+
+        // Hardware / SoC Carrier & IMS Engines
+        "com.qualcomm.qti.uceShimService",          // Qualcomm User Capability Exchange (RCS)
+        "com.qualcomm.qti.telephonyservice",        // Qualcomm Telephony Service
+        "com.mediatek.telephony",                   // MediaTek Telephony
+        "com.mediatek.ims",                         // MediaTek IMS
+
+        // OEM Custom SMS / Messaging
+        "com.oneplus.mms",                          // OnePlus Messages
+        "com.coloros.mms",                          // Oppo Messages
+        "com.heytap.mms",                           // Realme / HeyTap Messages
+        "com.oppo.mms",                             // Oppo Messages
+        "com.vivo.mms",                             // Vivo Messages
+        "com.bbk.mms",                              // BBK / Vivo Messages
+        "com.motorola.messaging",                   // Motorola Messages
+        "com.asus.message",                         // Asus Messages
+        "com.huawei.message",                       // Huawei Messages
+
+        // Popular Alternative SMS & OTP Delivery Apps
+        "com.microsoft.android.smsorganizer",       // Microsoft SMS Organizer
+        "com.truecaller",                           // Truecaller SMS / Caller ID
+        "com.whatsapp",                             // WhatsApp (Business OTPs)
+        "com.whatsapp.w4b",                         // WhatsApp Business
+        "org.telegram.messenger",                   // Telegram
+        "org.thoughtcrime.securesms"                // Signal
+    )
+
+    private val messagingKeywords = listOf(
+        "message", "messaging", "sms", "mms", "rcs", "carrier",
+        "telephony", "telecom", "ims", "cellbroadcast"
+    )
+
+    // Essential Carrier, Telecom Account & Shopping/Payment app packages that must connect natively
+    private val knownShoppingAndCarrierPackages = setOf(
+        // Reliance Jio Services & Telephony Account
+        "com.jio.myjio",                            // MyJio (Account balance, recharge, carrier authentication)
+        "com.ril.jio.myjio",                        // MyJio alternate package
+        "com.jio.media.jiobeats",                   // JioSaavn
+        "com.jio.jioplay.tv",                       // JioCinema
+        "com.jio.media.ondemand",                   // JioCinema
+        "com.jiochat.jiochatapp",                   // JioChat
+        "com.jio.join",                             // JioJoin / Jio4GVoice
+        "com.jio.smarttelecom",                     // Jio Telecom
+        "com.ril.jio.uis",                          // Jio Carrier Services
+        "com.jio.jiocare",                          // JioCare
+
+        // Amazon Shopping, Pay & Services
+        "in.amazon.mShop.android.shopping",         // Amazon India (Shopping & Amazon Pay UPI)
+        "com.amazon.mShop.android.shopping",        // Amazon Global Shopping
+        "com.amazon.avod.thirdpartyclient",         // Prime Video
+        "com.amazon.mp3",                           // Amazon Music
+        "com.amazon.kindle",                        // Kindle
+        "com.amazon.dee.app"                        // Alexa
+    )
+
+    private val shoppingAndCarrierKeywords = listOf(
+        "amazon", "myjio", "jio"
+    )
 
     // Comprehensive list of known global and regional banking/payment app packages
     private val knownBankingPackages = setOf(
@@ -113,30 +202,69 @@ class AdBlockerVpnService : VpnService() {
                 // This ensures all normal web traffic & banking HTTPS calls bypass the VPN!
                 .addRoute("10.233.0.2", 32)
 
-            // DYNAMIC BANKING APP AUTO-DETECTION:
-            // Scans all installed apps and auto-excludes any banking, financial, or UPI app
+            // DYNAMIC APP AUTO-BYPASS FOR SMS, OTP, RCS, TELEPHONY, JIO, AMAZON & BANKING:
             val pm = packageManager
-            val installedApps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
-            val excludedCount = java.util.concurrent.atomic.AtomicInteger(0)
+            val disallowedPackages = mutableSetOf<String>()
 
+            // 1. Detect device's default SMS app dynamically
+            try {
+                Telephony.Sms.getDefaultSmsPackage(this)?.let { defaultSms ->
+                    disallowedPackages.add(defaultSms)
+                    Log.d(TAG, "Default SMS package detected: $defaultSms")
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not query default SMS package", e)
+            }
+
+            // 2. Detect any app registered to handle SMS/MMS intents
+            try {
+                val smstoIntent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:"))
+                val smsHandlers = pm.queryIntentActivities(smstoIntent, 0)
+                for (info in smsHandlers) {
+                    info.activityInfo?.packageName?.let { disallowedPackages.add(it) }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not query SMS intent handlers", e)
+            }
+
+            // 3. Scan installed apps for known packages and banking/messaging/carrier keywords
+            val installedApps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
             for (app in installedApps) {
                 val pkgName = app.packageName.lowercase()
                 val appLabel = try { pm.getApplicationLabel(app).toString().lowercase() } catch (_: Exception) { "" }
 
+                val isMessagingApp = knownMessagingAndTelephonyPackages.contains(pkgName) ||
+                        messagingKeywords.any { keyword -> pkgName.contains(keyword) || appLabel.contains(keyword) }
+
                 val isBankingApp = knownBankingPackages.contains(pkgName) ||
                         bankingKeywords.any { keyword -> pkgName.contains(keyword) || appLabel.contains(keyword) }
 
-                if (isBankingApp && pkgName != packageName) {
+                val isCarrierOrShoppingApp = knownShoppingAndCarrierPackages.contains(pkgName) ||
+                        shoppingAndCarrierKeywords.any { keyword -> pkgName.contains(keyword) || appLabel.contains(keyword) }
+
+                if (isMessagingApp || isBankingApp || isCarrierOrShoppingApp) {
+                    disallowedPackages.add(app.packageName)
+                }
+            }
+
+            // 4. Always attempt to exclude all known messaging, carrier, and critical shopping packages
+            disallowedPackages.addAll(knownMessagingAndTelephonyPackages)
+            disallowedPackages.addAll(knownShoppingAndCarrierPackages)
+
+            // Apply all exclusions to VpnService.Builder
+            var excludedCount = 0
+            for (pkg in disallowedPackages) {
+                if (pkg != packageName) {
                     try {
-                        builder.addDisallowedApplication(app.packageName)
-                        excludedCount.incrementAndGet()
-                        Log.d(TAG, "Auto-bypassed banking/finance app: ${app.packageName}")
+                        builder.addDisallowedApplication(pkg)
+                        excludedCount++
+                        Log.d(TAG, "Bypassed app from VPN (SMS/RCS/Banking): $pkg")
                     } catch (e: Exception) {
-                        Log.w(TAG, "Could not exclude package: ${app.packageName}", e)
+                        // Package might not be installed on this specific device; safe to ignore
                     }
                 }
             }
-            Log.i(TAG, "Guaranteed banking safety: dynamically excluded ${excludedCount.get()} banking apps.")
+            Log.i(TAG, "Guaranteed messaging and banking safety: bypassed $excludedCount critical packages.")
 
             vpnInterface = builder.establish()
             VpnState.setActive(true)
@@ -225,28 +353,32 @@ class AdBlockerVpnService : VpnService() {
     }
 
     private fun forwardToUpstreamDns(queryPacket: ByteArray, offset: Int, length: Int): ByteArray? {
-        var socket: DatagramSocket? = null
-        return try {
-            socket = DatagramSocket()
-            protect(socket) // CRITICAL: Prevent looping back through VPN interface
-            socket.soTimeout = 2500
+        val upstreamServers = listOf("1.1.1.1", "8.8.8.8", "1.0.0.1")
+        for (server in upstreamServers) {
+            var socket: DatagramSocket? = null
+            try {
+                socket = DatagramSocket()
+                protect(socket) // CRITICAL: Prevent looping back through VPN interface
+                socket.soTimeout = 2000
 
-            val serverAddr = InetAddress.getByName("1.1.1.1")
-            val sendPacket = DatagramPacket(queryPacket, offset, length, serverAddr, 53)
-            socket.send(sendPacket)
+                val serverAddr = InetAddress.getByName(server)
+                val sendPacket = DatagramPacket(queryPacket, offset, length, serverAddr, 53)
+                socket.send(sendPacket)
 
-            val buf = ByteArray(1500)
-            val recvPacket = DatagramPacket(buf, buf.size)
-            socket.receive(recvPacket)
+                val buf = ByteArray(1500)
+                val recvPacket = DatagramPacket(buf, buf.size)
+                socket.receive(recvPacket)
 
-            val result = ByteArray(recvPacket.length)
-            System.arraycopy(recvPacket.data, 0, result, 0, recvPacket.length)
-            result
-        } catch (e: Exception) {
-            null
-        } finally {
-            socket?.close()
+                val result = ByteArray(recvPacket.length)
+                System.arraycopy(recvPacket.data, 0, result, 0, recvPacket.length)
+                return result
+            } catch (e: Exception) {
+                // Try next fallback upstream DNS
+            } finally {
+                socket?.close()
+            }
         }
+        return null
     }
 
     private fun buildUdpIpResponse(origIpPacket: ByteArray, dnsPayload: ByteArray): ByteArray {

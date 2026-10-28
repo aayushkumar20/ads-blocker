@@ -2277,7 +2277,6 @@ aametrics.aktia.fi
 aamsitecertifier.com
 aamt.nbcnews.com
 aamt.today.com
-aan.amazon.com
 aan.cdn.speedshiftmedia.com
 aan.speedshiftmedia.com
 aan8bq.ru
@@ -2299,13 +2298,11 @@ aata.ero-advertising.com
 aavacations.com.102.112.2o7.net
 aax-cpm.amazon-adsystem.com
 aax-dtb-cf.amazon-adsystem.com
-aax-eu-dub.amazon.com
 aax-eu-retail-direct.amazon-adsystem.com
 aax-eu.amazon-adsystem.com
 aax-fe-sin.amazon-adsystem.com
 aax-fe.amazon-adsystem.com
 aax-us-east-retail-direct.amazon-adsystem.com
-aax-us-east-retail-direct.amazon.com
 aax-us-east-rtb.amazon-adsystem.com
 aax-us-east.amazon-adsystem.com
 aax-us-pdx.amazon-adsystem.com
@@ -17577,8 +17574,6 @@ devguardmap.org
 deviantart.crwdcntrl.net
 device-api.asnapieu.com
 device-api.urbanairship.com
-device-metrics-us-2.amazon.com
-device-metrics-us.amazon.com
 device.4seeresults.com
 device.authorization17-ledger.com
 device.marketingcloudapis.com
@@ -22344,10 +22339,6 @@ flowtec.com.br
 flowto.it
 flowupmesaic.com
 flowupzen.com
-fls-eu.amazon-adsystem.com
-fls-fe.amazon-adsystem.com
-fls-na.amazon-adsystem.com
-fls-na.amazon.com
 fls.au.doubleclick.net
 fls.doubleclick.net
 fls.uk.doubleclick.net
@@ -27771,7 +27762,6 @@ jindavo.shop
 jingjia.qq.com
 jinjin-tv.net
 jinkads.de
-jioads.akamaized.net
 jiotest.net
 jira.novaon.asia
 jirafe.com
@@ -40724,11 +40714,9 @@ rcf.co.mz
 rckymtnnws.112.2o7.net
 rcm-eu.amazon-adsystem.com
 rcm-fe.amazon-adsystem.com
-rcm-images.amazon.com
 rcm-it.amazon.it
 rcm-jp.amazon.co.jp
 rcm-na.amazon-adsystem.com
-rcm.amazon.com
 rcm.shinobi.jp
 rcn.asapp.com
 rcntelecom.112.2o7.net
@@ -44698,7 +44686,6 @@ smartlabs3.shop
 smartlifeguides.com
 smartlify.com
 smartlink.adpia.vn
-smartlock.google.com
 smartlook.com
 smartmoney.112.2o7.net
 smartnewhub62.shop
@@ -50958,7 +50945,6 @@ udziele-pozyczki-prywatnie.pl
 udzielepozyczkiprywatnejszybko.pl
 ue.applovin.com
 ue.flipboard.com
-uedata.amazon.com
 uefa.pushwoosh.com
 uelbdc74fn.s.ad6media.fr
 uffndefoliated.info
