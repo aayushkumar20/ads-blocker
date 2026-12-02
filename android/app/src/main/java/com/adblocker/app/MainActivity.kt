@@ -119,6 +119,7 @@ class MainActivity : AppCompatActivity() {
     private fun startGlowPulseAnimation() {
         glowPulseAnimator?.cancel()
         binding.viewGlowRing.visibility = View.VISIBLE
+        binding.viewGlowRing.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         binding.viewGlowRing.backgroundTintList = ColorStateList.valueOf(
             ContextCompat.getColor(this, R.color.accent_active_glow)
         )
@@ -140,6 +141,7 @@ class MainActivity : AppCompatActivity() {
     private fun stopGlowPulseAnimation() {
         glowPulseAnimator?.cancel()
         glowPulseAnimator = null
+        binding.viewGlowRing.setLayerType(View.LAYER_TYPE_NONE, null)
         binding.viewGlowRing.animate()
             .scaleX(1.0f)
             .scaleY(1.0f)
@@ -149,6 +151,13 @@ class MainActivity : AppCompatActivity() {
         binding.viewGlowRing.backgroundTintList = ColorStateList.valueOf(
             ContextCompat.getColor(this, R.color.accent_inactive_glow)
         )
+    }
+
+    override fun onStop() {
+        glowPulseAnimator?.cancel()
+        glowPulseAnimator = null
+        binding.viewGlowRing.setLayerType(View.LAYER_TYPE_NONE, null)
+        super.onStop()
     }
 
     override fun onDestroy() {

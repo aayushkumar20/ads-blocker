@@ -1,179 +1,233 @@
 package com.adblocker.app.engine
 
-import java.io.ByteArrayOutputStream
-import java.net.DatagramPacket
-import java.net.DatagramSocket
-import java.net.InetAddress
-import java.nio.ByteBuffer
-
 /**
  * Pure on-device DNS UDP packet parser and response synthesizer.
  * Operates without external proxy servers.
  */
 object DnsParser {
 
-    private const val UPSTREAM_DNS_PRIMARY = "1.1.1.1"
-    private const val UPSTREAM_DNS_SECONDARY = "8.8.8.8"
-    private const val DNS_PORT = 53
+    const val TYPE_A = 1
+    const val TYPE_AAAA = 28
+
+    private const val BLOCKED_TTL_SECONDS = 300
+    private const val MIN_CACHE_TTL_SECONDS = 30
+    private const val MAX_CACHE_TTL_SECONDS = 1800
+    private const val NEGATIVE_CACHE_TTL_SECONDS = 30
+    private const val NODATA_CACHE_TTL_SECONDS = 60
 
     /**
-     * Extracts the requested domain name from raw DNS packet data.
+     * Extracts the requested domain name and QTYPE from a raw DNS query packet.
      */
     fun extractDomainName(data: ByteArray, offset: Int, length: Int): Pair<String, Int>? {
-        if (length < 12) return null // DNS header is minimum 12 bytes
+        if (offset < 0 || length < 12 || offset + length > data.size) return null
 
-        // Check if question count > 0 (bytes 4 and 5)
+        // Only process DNS queries (QR bit == 0)
+        if ((data[offset + 2].toInt() and 0x80) != 0) return null
+
         val qdCount = ((data[offset + 4].toInt() and 0xFF) shl 8) or (data[offset + 5].toInt() and 0xFF)
         if (qdCount < 1) return null
 
         var pos = offset + 12
         val end = offset + length
-        val domain = StringBuilder()
+        val domain = StringBuilder(32)
 
         while (pos < end) {
             val labelLen = data[pos].toInt() and 0xFF
             pos++
 
-            if (labelLen == 0) break // End of domain name
+            if (labelLen == 0) break
             if ((labelLen and 0xC0) == 0xC0) {
-                // Pointer compression (not typical in queries, but handle safely)
+                if (pos >= end) return null
                 pos++
                 break
             }
+            if (labelLen > 63 || pos + labelLen > end) return null
 
-            if (pos + labelLen > end) return null
-
-            if (domain.isNotEmpty()) domain.append(".")
+            if (domain.isNotEmpty()) domain.append('.')
             for (i in 0 until labelLen) {
-                domain.append(data[pos + i].toInt().toChar())
+                domain.append((data[pos + i].toInt() and 0xFF).toChar())
             }
             pos += labelLen
         }
 
-        // Next 4 bytes are QTYPE (2 bytes) and QCLASS (2 bytes)
+        if (domain.isEmpty()) return null
+
         val qType = if (pos + 2 <= end) {
             ((data[pos].toInt() and 0xFF) shl 8) or (data[pos + 1].toInt() and 0xFF)
-        } else 1 // Default A record
+        } else {
+            TYPE_A
+        }
 
         return Pair(domain.toString(), qType)
     }
 
     /**
-     * Builds a DNS response packet returning 0.0.0.0 (A record) to block ad requests immediately.
+     * Builds a QTYPE-appropriate DNS sinkhole response:
+     * - A (1): 0.0.0.0
+     * - AAAA (28): ::
+     * - Other (HTTPS/SVCB/TXT/etc.): NOERROR with 0 answers (NODATA) so resolvers do not retry.
      */
-    fun buildBlockedResponse(queryPacket: ByteArray, offset: Int, length: Int): ByteArray {
-        val out = ByteArrayOutputStream()
+    fun buildBlockedResponse(
+        queryPacket: ByteArray,
+        offset: Int,
+        length: Int,
+        qType: Int = TYPE_A
+    ): ByteArray {
+        if (offset < 0 || length < 12 || offset + length > queryPacket.size) return ByteArray(0)
 
-        // 1. Transaction ID (2 bytes)
-        out.write(queryPacket[offset].toInt())
-        out.write(queryPacket[offset + 1].toInt())
+        val end = offset + length
+        val qStart = offset + 12
+        var qPos = qStart
 
-        // 2. Flags: Standard query response, No error (0x8180)
-        out.write(0x81)
-        out.write(0x80)
-
-        // 3. QDCOUNT = 1 (1 question)
-        out.write(0x00)
-        out.write(0x01)
-
-        // 4. ANCOUNT = 1 (1 answer)
-        out.write(0x00)
-        out.write(0x01)
-
-        // 5. NSCOUNT = 0
-        out.write(0x00)
-        out.write(0x00)
-
-        // 6. ARCOUNT = 0
-        out.write(0x00)
-        out.write(0x00)
-
-        // 7. Copy original Question section from query
-        var qPos = offset + 12
-        val qStart = qPos
-        while (qPos < offset + length) {
+        while (qPos < end) {
             val len = queryPacket[qPos].toInt() and 0xFF
             qPos++
             if (len == 0) break
+            if ((len and 0xC0) == 0xC0) {
+                if (qPos >= end) return ByteArray(0)
+                qPos++
+                break
+            }
             qPos += len
-        }
-        qPos += 4 // Include QTYPE and QCLASS
-        val qLength = qPos - qStart
-        if (qPos <= offset + length) {
-            out.write(queryPacket, qStart, qLength)
+            if (qPos > end) return ByteArray(0)
         }
 
-        // 8. Answer section:
-        // Name pointer to original question offset (0xc00c)
-        out.write(0xc0)
-        out.write(0x0c)
+        val qEnd = qPos + 4 // Include QTYPE (2) and QCLASS (2)
+        if (qEnd > end) return ByteArray(0)
+        val qLength = qEnd - qStart
 
-        // Type A = 0x0001
-        out.write(0x00)
-        out.write(0x01)
+        val answerLength = when (qType) {
+            TYPE_A -> 16
+            TYPE_AAAA -> 28
+            else -> 0
+        }
 
-        // Class IN = 0x0001
-        out.write(0x00)
-        out.write(0x01)
+        val resp = ByteArray(12 + qLength + answerLength)
 
-        // TTL = 300 seconds (0x0000012c)
-        out.write(0x00)
-        out.write(0x00)
-        out.write(0x01)
-        out.write(0x2c)
+        // 1. Transaction ID (2 bytes)
+        resp[0] = queryPacket[offset]
+        resp[1] = queryPacket[offset + 1]
 
-        // RDLENGTH = 4 bytes (IPv4)
-        out.write(0x00)
-        out.write(0x04)
+        // 2. Flags: QR=1, preserve RD bit from query, RA=1, RCODE=0 (NOERROR)
+        val rdBit = queryPacket[offset + 2].toInt() and 0x01
+        resp[2] = (0x80 or rdBit).toByte()
+        resp[3] = 0x80.toByte()
 
-        // RDATA = 0.0.0.0 (Sinkhole IP)
-        out.write(0x00)
-        out.write(0x00)
-        out.write(0x00)
-        out.write(0x00)
+        // 3. QDCOUNT = 1, ANCOUNT = 1 (for A/AAAA) or 0 (NODATA), NSCOUNT = 0, ARCOUNT = 0
+        resp[4] = 0x00
+        resp[5] = 0x01
+        resp[6] = 0x00
+        resp[7] = if (answerLength > 0) 0x01 else 0x00
+        resp[8] = 0x00
+        resp[9] = 0x00
+        resp[10] = 0x00
+        resp[11] = 0x00
 
-        return out.toByteArray()
+        // 4. Copy original Question section
+        System.arraycopy(queryPacket, qStart, resp, 12, qLength)
+
+        // 5. Answer section (for A and AAAA)
+        if (answerLength > 0) {
+            val aOffset = 12 + qLength
+            // Name pointer to offset 12 (0xC00C)
+            resp[aOffset] = 0xC0.toByte()
+            resp[aOffset + 1] = 0x0C.toByte()
+
+            // Type
+            resp[aOffset + 2] = ((qType shr 8) and 0xFF).toByte()
+            resp[aOffset + 3] = (qType and 0xFF).toByte()
+
+            // Class IN (0x0001)
+            resp[aOffset + 4] = 0x00
+            resp[aOffset + 5] = 0x01
+
+            // TTL = 300s (0x0000012C)
+            resp[aOffset + 6] = ((BLOCKED_TTL_SECONDS shr 24) and 0xFF).toByte()
+            resp[aOffset + 7] = ((BLOCKED_TTL_SECONDS shr 16) and 0xFF).toByte()
+            resp[aOffset + 8] = ((BLOCKED_TTL_SECONDS shr 8) and 0xFF).toByte()
+            resp[aOffset + 9] = (BLOCKED_TTL_SECONDS and 0xFF).toByte()
+
+            if (qType == TYPE_A) {
+                // RDLENGTH = 4, RDATA = 0.0.0.0 (already zero-initialized)
+                resp[aOffset + 10] = 0x00
+                resp[aOffset + 11] = 0x04
+            } else {
+                // RDLENGTH = 16, RDATA = :: (already zero-initialized)
+                resp[aOffset + 10] = 0x00
+                resp[aOffset + 11] = 0x10
+            }
+        }
+
+        return resp
     }
 
     /**
-     * Forwards an allowed DNS query to upstream public DNS (Cloudflare 1.1.1.1) and returns response.
+     * Extracts a bounded cache TTL in seconds from an upstream DNS response.
+     * Returns 0 if the response should not be cached (e.g., SERVFAIL, truncated, or malformed).
      */
-    fun forwardQuery(queryPacket: ByteArray, offset: Int, length: Int): ByteArray? {
-        var socket: DatagramSocket? = null
-        return try {
-            socket = DatagramSocket()
-            socket.soTimeout = 2500
+    fun extractCacheTtlSeconds(packet: ByteArray, length: Int = packet.size): Int {
+        if (length < 12 || length > packet.size) return 0
 
-            val serverAddr = InetAddress.getByName(UPSTREAM_DNS_PRIMARY)
-            val sendPacket = DatagramPacket(queryPacket, offset, length, serverAddr, DNS_PORT)
-            socket.send(sendPacket)
+        // Must be a DNS response (QR == 1) and not truncated (TC == 0)
+        val flagsHigh = packet[2].toInt() and 0xFF
+        if ((flagsHigh and 0x80) == 0 || (flagsHigh and 0x02) != 0) return 0
 
-            val buffer = ByteArray(1500)
-            val receivePacket = DatagramPacket(buffer, buffer.size)
-            socket.receive(receivePacket)
+        val rcode = packet[3].toInt() and 0x0F
+        if (rcode == 3) return NEGATIVE_CACHE_TTL_SECONDS // NXDOMAIN
+        if (rcode != 0) return 0 // Do not cache SERVFAIL / FORMERR / REFUSED
 
-            val result = ByteArray(receivePacket.length)
-            System.arraycopy(receivePacket.data, 0, result, 0, receivePacket.length)
-            result
-        } catch (e: Exception) {
-            // Secondary fallback
-            try {
-                val serverAddr2 = InetAddress.getByName(UPSTREAM_DNS_SECONDARY)
-                val sendPacket = DatagramPacket(queryPacket, offset, length, serverAddr2, DNS_PORT)
-                socket?.send(sendPacket)
+        val qdCount = ((packet[4].toInt() and 0xFF) shl 8) or (packet[5].toInt() and 0xFF)
+        val anCount = ((packet[6].toInt() and 0xFF) shl 8) or (packet[7].toInt() and 0xFF)
 
-                val buffer = ByteArray(1500)
-                val receivePacket = DatagramPacket(buffer, buffer.size)
-                socket?.receive(receivePacket)
+        if (anCount == 0) return NODATA_CACHE_TTL_SECONDS
 
-                val result = ByteArray(receivePacket.length)
-                System.arraycopy(receivePacket.data, 0, result, 0, receivePacket.length)
-                result
-            } catch (e2: Exception) {
-                null
-            }
-        } finally {
-            socket?.close()
+        var pos = 12
+        for (i in 0 until qdCount) {
+            pos = skipDnsName(packet, pos, length)
+            if (pos < 0 || pos + 4 > length) return MIN_CACHE_TTL_SECONDS
+            pos += 4 // QTYPE + QCLASS
         }
+
+        var minTtl = Int.MAX_VALUE
+        for (i in 0 until anCount) {
+            pos = skipDnsName(packet, pos, length)
+            if (pos < 0 || pos + 10 > length) break
+
+            val ttl = ((packet[pos + 4].toLong() and 0xFF) shl 24) or
+                ((packet[pos + 5].toLong() and 0xFF) shl 16) or
+                ((packet[pos + 6].toLong() and 0xFF) shl 8) or
+                (packet[pos + 7].toLong() and 0xFF)
+
+            val rdLength = ((packet[pos + 8].toInt() and 0xFF) shl 8) or
+                (packet[pos + 9].toInt() and 0xFF)
+
+            pos += 10 + rdLength
+            if (pos > length) break
+
+            val boundedTtl = ttl.coerceAtMost(MAX_CACHE_TTL_SECONDS.toLong()).toInt()
+            if (boundedTtl < minTtl) {
+                minTtl = boundedTtl
+            }
+        }
+
+        if (minTtl == Int.MAX_VALUE) return MIN_CACHE_TTL_SECONDS
+        return minTtl.coerceIn(MIN_CACHE_TTL_SECONDS, MAX_CACHE_TTL_SECONDS)
+    }
+
+    private fun skipDnsName(data: ByteArray, startPos: Int, end: Int): Int {
+        var pos = startPos
+        var steps = 0
+        while (pos < end && steps < 128) {
+            val len = data[pos].toInt() and 0xFF
+            pos++
+            steps++
+            if (len == 0) return pos
+            if ((len and 0xC0) == 0xC0) {
+                return if (pos < end) pos + 1 else -1
+            }
+            if (len > 63 || pos + len > end) return -1
+            pos += len
+        }
+        return -1
     }
 }

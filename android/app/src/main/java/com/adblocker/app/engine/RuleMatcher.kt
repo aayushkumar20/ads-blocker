@@ -3,18 +3,24 @@ package com.adblocker.app.engine
 import android.content.Context
 import android.util.Log
 import java.io.BufferedReader
+import java.io.InputStream
 import java.io.InputStreamReader
-import java.util.concurrent.ConcurrentHashMap
+import java.util.Locale
 
 /**
  * High-performance on-device domain matcher.
  * Operates 100% locally with zero external network calls or cloud servers.
  */
-class RuleMatcher private constructor() {
+class RuleMatcher internal constructor() {
 
-    private val blockedDomains = ConcurrentHashMap.newKeySet<String>()
+    @Volatile
+    private var blockedDomains: Set<String> = emptySet()
 
-    // Critical communication, OTP, RCS, and Telephony domains that MUST NEVER be blocked
+    @Volatile
+    private var isLoaded = false
+    private val loadLock = Any()
+
+    // Critical communication, OTP, RCS, and Telephony domains that MUST NEVER be blocked (exact match)
     private val criticalCommunicationDomains = hashSetOf(
         "smartlock.google.com",
         "messages.google.com",
@@ -60,33 +66,34 @@ class RuleMatcher private constructor() {
         "jioads.akamaized.net"
     )
 
-    private val criticalCommunicationSuffixes = listOf(
-        ".3gppnetwork.org",     // Global carrier IMS, VoLTE, VoWiFi, RCS, SMS over IP core network
-        ".telephony.goog",       // Google RCS backbone
-        ".jibe.google.com",      // Google Jibe RCS servers
-        ".jibe.cloud",           // Google Jibe Cloud
-        ".msg91.com",            // OTP gateway
-        ".twilio.com",           // SMS/OTP gateway
-        ".sinch.com",            // Carrier messaging & OTP
-        ".infobip.com",          // Banking SMS/OTP
-        ".gupshup.io",           // Messaging/OTP gateway
-        ".karix.com",            // Banking OTP gateway
-        ".karix.solutions",
+    // Suffix roots (exact + all subdomains) that MUST NEVER be blocked
+    private val safeSuffixRoots = hashSetOf(
+        "3gppnetwork.org",     // Global carrier IMS, VoLTE, VoWiFi, RCS, SMS over IP core network
+        "telephony.goog",      // Google RCS backbone
+        "jibe.google.com",     // Google Jibe RCS servers
+        "jibe.cloud",          // Google Jibe Cloud
+        "msg91.com",           // OTP gateway
+        "twilio.com",          // SMS/OTP gateway
+        "sinch.com",           // Carrier messaging & OTP
+        "infobip.com",         // Banking SMS/OTP
+        "gupshup.io",          // Messaging/OTP gateway
+        "karix.com",           // Banking OTP gateway
+        "karix.solutions",
         // Jio carrier & entertainment domains
-        ".jio.com",
-        ".ril.com",
-        ".jiocinema.com",
-        ".jiosaavn.com",
+        "jio.com",
+        "ril.com",
+        "jiocinema.com",
+        "jiosaavn.com",
         // Amazon shopping, payments & asset CDN domains
-        ".amazon.com",
-        ".amazon.in",
-        ".media-amazon.com",
-        ".images-amazon.com",
-        ".ssl-images-amazon.com",
-        ".a2z.com"
+        "amazon.com",
+        "amazon.in",
+        "media-amazon.com",
+        "images-amazon.com",
+        "ssl-images-amazon.com",
+        "a2z.com"
     )
 
-    // Explicit whitelist for banking, payment, and critical services to guarantee zero disruption
+    // Explicit whitelist for banking, payment, and critical services (exact match)
     private val guaranteedSafeDomains = hashSetOf(
         "google.com",
         "gstatic.com",
@@ -121,22 +128,40 @@ class RuleMatcher private constructor() {
         "jiosaavn.com"
     )
 
+    private val exactSafeDomains: HashSet<String> = HashSet<String>(
+        criticalCommunicationDomains.size + guaranteedSafeDomains.size
+    ).apply {
+        addAll(criticalCommunicationDomains)
+        addAll(guaranteedSafeDomains)
+    }
+
     fun loadRules(context: Context) {
-        try {
-            context.assets.open("blocklist.txt").use { inputStream ->
-                BufferedReader(InputStreamReader(inputStream)).useLines { lines ->
-                    lines.forEach { line ->
-                        val trimmed = line.trim().lowercase()
-                        if (trimmed.isNotEmpty() && !trimmed.startsWith("#")) {
-                            blockedDomains.add(trimmed)
-                        }
-                    }
+        if (isLoaded) return
+        synchronized(loadLock) {
+            if (isLoaded) return
+            try {
+                context.assets.open("blocklist.txt").use { inputStream ->
+                    loadRulesFromStream(inputStream)
+                }
+                Log.d(TAG, "Loaded ${blockedDomains.size} blocklist rules into memory.")
+            } catch (e: Exception) {
+                Log.e(TAG, "Error loading blocklist rules", e)
+            }
+        }
+    }
+
+    internal fun loadRulesFromStream(inputStream: InputStream) {
+        val loadedSet = HashSet<String>(85_000)
+        BufferedReader(InputStreamReader(inputStream)).useLines { lines ->
+            lines.forEach { line ->
+                val trimmed = line.trim().lowercase(Locale.ROOT)
+                if (trimmed.isNotEmpty() && !trimmed.startsWith("#")) {
+                    loadedSet.add(trimmed)
                 }
             }
-            Log.d(TAG, "Loaded ${blockedDomains.size} blocklist rules into memory.")
-        } catch (e: Exception) {
-            Log.e(TAG, "Error loading blocklist rules", e)
         }
+        blockedDomains = loadedSet
+        isLoaded = true
     }
 
     /**
@@ -144,35 +169,34 @@ class RuleMatcher private constructor() {
      * Returns true if blocked, false if legitimate.
      */
     fun isBlocked(domain: String): Boolean {
-        val clean = domain.trim().lowercase().removeSuffix(".")
+        val raw = domain.trim()
+        if (raw.isEmpty()) return false
+        val withoutDot = if (raw.endsWith(".")) raw.substring(0, raw.length - 1) else raw
+        if (withoutDot.isEmpty()) return false
+        val clean = withoutDot.lowercase(Locale.ROOT)
 
-        // 1. Critical OTP, RCS, Carrier IMS, and SMS delivery services are NEVER blocked
-        if (criticalCommunicationDomains.contains(clean) ||
-            criticalCommunicationSuffixes.any { clean.endsWith(it) }
-        ) {
+        // 1. Exact safe domains and critical suffix roots are NEVER blocked
+        if (exactSafeDomains.contains(clean) || safeSuffixRoots.contains(clean)) {
             return false
         }
 
-        // 2. Safe domains and root banking services are never blocked
-        if (guaranteedSafeDomains.contains(clean)) {
-            return false
-        }
-
-        // 3. Direct match in blocklist
-        if (blockedDomains.contains(clean)) {
-            return true
-        }
-
-        // 4. Subdomain match (e.g., ad.doubleclick.net matches doubleclick.net)
-        var parentDomain = clean
-        while (parentDomain.contains(".")) {
-            parentDomain = parentDomain.substringAfter(".", "")
-            if (parentDomain.isNotEmpty() && blockedDomains.contains(parentDomain)) {
-                return true
+        // 2. Single-pass parent walk: suffix safety overrides blocklist, otherwise check domain/subdomains
+        val rules = blockedDomains
+        var blocked = rules.contains(clean)
+        var dotIndex = clean.indexOf('.')
+        while (dotIndex >= 0) {
+            val parent = clean.substring(dotIndex + 1)
+            if (parent.isEmpty()) break
+            if (safeSuffixRoots.contains(parent)) {
+                return false
             }
+            if (!blocked && rules.contains(parent)) {
+                blocked = true
+            }
+            dotIndex = clean.indexOf('.', dotIndex + 1)
         }
 
-        return false
+        return blocked
     }
 
     fun ruleCount(): Int = blockedDomains.size

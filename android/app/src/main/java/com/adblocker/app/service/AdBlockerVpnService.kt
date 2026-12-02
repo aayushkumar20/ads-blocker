@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
@@ -15,30 +17,59 @@ import android.provider.Telephony
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.adblocker.app.MainActivity
+import com.adblocker.app.engine.DnsCache
 import com.adblocker.app.engine.DnsParser
 import com.adblocker.app.engine.RuleMatcher
 import com.adblocker.app.model.VpnState
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
-import java.nio.ByteBuffer
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * On-Device VpnService that captures ONLY local DNS requests and blocks ad networks.
  * Banking apps, Google Messages, SMS/MMS, and Carrier RCS bypass the VPN completely.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class AdBlockerVpnService : VpnService() {
 
     private var vpnInterface: ParcelFileDescriptor? = null
     private var workerJob: Job? = null
-    private val serviceScope = CoroutineScope(Dispatchers.IO)
+
+    private val serviceJob = SupervisorJob()
+    private val serviceScope = CoroutineScope(Dispatchers.IO + serviceJob)
+    private val dnsDispatcher = Dispatchers.IO.limitedParallelism(MAX_DNS_THREADS)
+    private val upstreamSemaphore = Semaphore(MAX_CONCURRENT_UPSTREAM)
+
+    private val dnsCache = DnsCache(maxEntries = 1024)
+    private val inFlightQueries = ConcurrentHashMap<String, CompletableDeferred<ByteArray?>>()
+
+    private val stateLock = Any()
+    private val writeLock = Any()
+
+    @Volatile
+    private var isRunning = false
+
+    @Volatile
+    private var startGeneration = 0L
+
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     // Critical Messaging, SMS, RCS, Carrier Services, and Push notification packages that MUST NEVER pass through VPN
     private val knownMessagingAndTelephonyPackages = setOf(
@@ -170,105 +201,84 @@ class AdBlockerVpnService : VpnService() {
         "money", "loan", "invest", "trading", "crypto", "wealth"
     )
 
-    override fun onCreate() {
-        super.onCreate()
-        RuleMatcher.instance.loadRules(this)
-    }
-
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             stopVpn()
             return START_NOT_STICKY
         }
 
-        startForeground(NOTIFICATION_ID, createNotification("Ads Blocker Active", "Filtering 77,000+ ad & tracker networks"))
-        startVpn()
+        startForeground(
+            NOTIFICATION_ID,
+            createNotification("Ads Blocker Active", "Filtering 77,000+ ad & tracker networks")
+        )
+
+        val generation = synchronized(stateLock) {
+            if (isRunning || vpnInterface != null) return START_STICKY
+            ++startGeneration
+        }
+
+        serviceScope.launch {
+            startVpnAsync(generation)
+        }
 
         return START_STICKY
     }
 
-    private fun startVpn() {
-        if (vpnInterface != null) return
+    private fun startVpnAsync(generation: Long) {
+        if (generation != startGeneration) return
+
+        // Load rules off the main thread before accepting packets
+        RuleMatcher.instance.loadRules(this)
+        if (generation != startGeneration) return
 
         try {
             val builder = Builder()
                 .setSession("Ads Blocker")
                 .setMtu(1500)
-                // Virtual TUN address
                 .addAddress("10.233.0.1", 32)
-                // Local virtual DNS address
                 .addDnsServer("10.233.0.2")
-                // Route ONLY the DNS server IP (NOT 0.0.0.0/0).
-                // This ensures all normal web traffic & banking HTTPS calls bypass the VPN!
+                // Route ONLY the virtual DNS server IP so normal traffic & banking bypass VPN
                 .addRoute("10.233.0.2", 32)
 
-            // DYNAMIC APP AUTO-BYPASS FOR SMS, OTP, RCS, TELEPHONY, JIO, AMAZON & BANKING:
             val pm = packageManager
-            val disallowedPackages = mutableSetOf<String>()
+            val disallowedPackages = collectBypassPackages(pm)
 
-            // 1. Detect device's default SMS app dynamically
-            try {
-                Telephony.Sms.getDefaultSmsPackage(this)?.let { defaultSms ->
-                    disallowedPackages.add(defaultSms)
-                    Log.d(TAG, "Default SMS package detected: $defaultSms")
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Could not query default SMS package", e)
-            }
-
-            // 2. Detect any app registered to handle SMS/MMS intents
-            try {
-                val smstoIntent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:"))
-                val smsHandlers = pm.queryIntentActivities(smstoIntent, 0)
-                for (info in smsHandlers) {
-                    info.activityInfo?.packageName?.let { disallowedPackages.add(it) }
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Could not query SMS intent handlers", e)
-            }
-
-            // 3. Scan installed apps for known packages and banking/messaging/carrier keywords
-            val installedApps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
-            for (app in installedApps) {
-                val pkgName = app.packageName.lowercase()
-                val appLabel = try { pm.getApplicationLabel(app).toString().lowercase() } catch (_: Exception) { "" }
-
-                val isMessagingApp = knownMessagingAndTelephonyPackages.contains(pkgName) ||
-                        messagingKeywords.any { keyword -> pkgName.contains(keyword) || appLabel.contains(keyword) }
-
-                val isBankingApp = knownBankingPackages.contains(pkgName) ||
-                        bankingKeywords.any { keyword -> pkgName.contains(keyword) || appLabel.contains(keyword) }
-
-                val isCarrierOrShoppingApp = knownShoppingAndCarrierPackages.contains(pkgName) ||
-                        shoppingAndCarrierKeywords.any { keyword -> pkgName.contains(keyword) || appLabel.contains(keyword) }
-
-                if (isMessagingApp || isBankingApp || isCarrierOrShoppingApp) {
-                    disallowedPackages.add(app.packageName)
-                }
-            }
-
-            // 4. Always attempt to exclude all known messaging, carrier, and critical shopping packages
-            disallowedPackages.addAll(knownMessagingAndTelephonyPackages)
-            disallowedPackages.addAll(knownShoppingAndCarrierPackages)
-
-            // Apply all exclusions to VpnService.Builder
             var excludedCount = 0
             for (pkg in disallowedPackages) {
                 if (pkg != packageName) {
                     try {
                         builder.addDisallowedApplication(pkg)
                         excludedCount++
-                        Log.d(TAG, "Bypassed app from VPN (SMS/RCS/Banking): $pkg")
-                    } catch (e: Exception) {
-                        // Package might not be installed on this specific device; safe to ignore
+                    } catch (_: Exception) {
+                        // Safe to ignore if uninstalled between query and establish
                     }
                 }
             }
             Log.i(TAG, "Guaranteed messaging and banking safety: bypassed $excludedCount critical packages.")
 
-            vpnInterface = builder.establish()
+            if (generation != startGeneration) return
+
+            val established = builder.establish() ?: run {
+                Log.e(TAG, "VpnService.Builder.establish() returned null")
+                stopVpn()
+                return
+            }
+
+            synchronized(stateLock) {
+                if (generation != startGeneration) {
+                    try {
+                        established.close()
+                    } catch (_: Exception) {
+                    }
+                    return
+                }
+                vpnInterface = established
+                isRunning = true
+            }
+
+            registerNetworkCallback()
             VpnState.setActive(true)
-            startPacketProcessing()
+            startPacketProcessing(established)
             Log.d(TAG, "VPN tunnel successfully established.")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to establish VPN tunnel", e)
@@ -276,104 +286,221 @@ class AdBlockerVpnService : VpnService() {
         }
     }
 
-    private fun startPacketProcessing() {
-        val pfd = vpnInterface ?: return
+    private fun collectBypassPackages(pm: PackageManager): Set<String> {
+        val disallowedPackages = HashSet<String>(128)
+        val installedPackageNames = HashSet<String>(256)
+
+        // 1. Detect device's default SMS app dynamically
+        try {
+            Telephony.Sms.getDefaultSmsPackage(this)?.let { disallowedPackages.add(it) }
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not query default SMS package", e)
+        }
+
+        // 2. Detect apps registered to handle SMS/MMS intents
+        try {
+            val smstoIntent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:"))
+            val smsHandlers = pm.queryIntentActivities(smstoIntent, 0)
+            for (info in smsHandlers) {
+                info.activityInfo?.packageName?.let { disallowedPackages.add(it) }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not query SMS intent handlers", e)
+        }
+
+        // 3. Scan installed apps without GET_META_DATA to avoid heavy binder IPC payloads
+        val installedApps = pm.getInstalledApplications(0)
+        for (app in installedApps) {
+            installedPackageNames.add(app.packageName)
+            val pkgName = app.packageName.lowercase(Locale.ROOT)
+
+            var matched = knownMessagingAndTelephonyPackages.contains(pkgName) ||
+                knownBankingPackages.contains(pkgName) ||
+                knownShoppingAndCarrierPackages.contains(pkgName) ||
+                messagingKeywords.any { pkgName.contains(it) } ||
+                bankingKeywords.any { pkgName.contains(it) } ||
+                shoppingAndCarrierKeywords.any { pkgName.contains(it) }
+
+            if (!matched) {
+                val appLabel = try {
+                    pm.getApplicationLabel(app).toString().lowercase(Locale.ROOT)
+                } catch (_: Exception) {
+                    ""
+                }
+                if (appLabel.isNotEmpty()) {
+                    matched = messagingKeywords.any { appLabel.contains(it) } ||
+                        bankingKeywords.any { appLabel.contains(it) } ||
+                        shoppingAndCarrierKeywords.any { appLabel.contains(it) }
+                }
+            }
+
+            if (matched) {
+                disallowedPackages.add(app.packageName)
+            }
+        }
+
+        // 4. Include known critical packages only if actually installed (avoids NameNotFoundException storms)
+        for (pkg in knownMessagingAndTelephonyPackages) {
+            if (installedPackageNames.contains(pkg)) disallowedPackages.add(pkg)
+        }
+        for (pkg in knownShoppingAndCarrierPackages) {
+            if (installedPackageNames.contains(pkg)) disallowedPackages.add(pkg)
+        }
+
+        return disallowedPackages
+    }
+
+    private fun startPacketProcessing(pfd: ParcelFileDescriptor) {
         val inputStream = FileInputStream(pfd.fileDescriptor)
         val outputStream = FileOutputStream(pfd.fileDescriptor)
 
         workerJob = serviceScope.launch {
-            val buffer = ByteArray(32767)
+            val buffer = ByteArray(32768)
+            try {
+                while (isActive && isRunning) {
+                    val length = try {
+                        inputStream.read(buffer)
+                    } catch (e: Exception) {
+                        if (isRunning && isActive) {
+                            Log.e(TAG, "Error in packet processing loop", e)
+                        }
+                        break
+                    }
 
-            while (isActive) {
-                try {
-                    val length = inputStream.read(buffer)
-                    if (length > 0) {
-                        processPacket(buffer, length, outputStream)
+                    if (length < 0) {
+                        // EOF: TUN descriptor closed or revoked
+                        break
                     }
-                } catch (e: Exception) {
-                    if (isActive) {
-                        Log.e(TAG, "Error in packet processing loop", e)
+                    if (length == 0) {
+                        // Prevent 100% CPU spin if underlying descriptor yields 0
+                        delay(10)
+                        continue
                     }
-                    break
+
+                    processPacket(buffer, length, outputStream)
+                }
+            } finally {
+                if (isRunning) {
+                    stopVpn()
                 }
             }
         }
     }
 
     private fun processPacket(packet: ByteArray, length: Int, outStream: FileOutputStream) {
-        // Basic IPv4 header verification
+        if (length < 28) return
+
         val version = (packet[0].toInt() shr 4) and 0x0F
-        if (version != 4) return // Only IPv4 handled
+        if (version != 4) return
 
         val headerLen = (packet[0].toInt() and 0x0F) * 4
+        if (headerLen < 20 || length < headerLen + 8) return
+
         val protocol = packet[9].toInt() and 0xFF
+        if (protocol != 17) return // UDP only
 
-        // We only intercept UDP (protocol 17) on port 53 (DNS)
-        if (protocol != 17 || length < headerLen + 8) return
+        val dstPort = ((packet[headerLen + 2].toInt() and 0xFF) shl 8) or
+            (packet[headerLen + 3].toInt() and 0xFF)
+        if (dstPort != 53) return
 
-        val srcPort = ((packet[headerLen].toInt() and 0xFF) shl 8) or (packet[headerLen + 1].toInt() and 0xFF)
-        val dstPort = ((packet[headerLen + 2].toInt() and 0xFF) shl 8) or (packet[headerLen + 3].toInt() and 0xFF)
-
-        if (dstPort != 53) return // Not DNS query
-
-        val udpHeaderLen = 8
-        val dnsOffset = headerLen + udpHeaderLen
+        val dnsOffset = headerLen + 8
         val dnsLength = length - dnsOffset
-
         if (dnsLength < 12) return
 
         val parsed = DnsParser.extractDomainName(packet, dnsOffset, dnsLength) ?: return
         val domain = parsed.first
+        val qType = parsed.second
 
         if (RuleMatcher.instance.isBlocked(domain)) {
-            Log.i(TAG, "BLOCKED: $domain")
             VpnState.incrementBlocked(domain)
-
-            val blockedDnsResponse = DnsParser.buildBlockedResponse(packet, dnsOffset, dnsLength)
-            val ipPacket = buildUdpIpResponse(packet, blockedDnsResponse)
-            synchronized(outStream) {
-                outStream.write(ipPacket)
+            val blockedDns = DnsParser.buildBlockedResponse(packet, dnsOffset, dnsLength, qType)
+            if (blockedDns.isNotEmpty()) {
+                writeUdpIpResponse(packet, headerLen, blockedDns, outStream)
             }
-        } else {
-            // Legitimate domain (e.g. news, safe web, streaming)
-            serviceScope.launch {
-                val upstreamResponse = forwardToUpstreamDns(packet, dnsOffset, dnsLength)
-                if (upstreamResponse != null) {
-                    val ipPacket = buildUdpIpResponse(packet, upstreamResponse)
-                    synchronized(outStream) {
-                        try {
-                            outStream.write(ipPacket)
-                        } catch (e: Exception) {
-                            Log.e(TAG, "Failed writing upstream response to TUN", e)
-                        }
-                    }
-                }
+            return
+        }
+
+        val cacheKey = "${domain.lowercase(Locale.ROOT)}:$qType"
+        val cachedDns = dnsCache.getWithTransactionId(
+            cacheKey,
+            packet[dnsOffset],
+            packet[dnsOffset + 1]
+        )
+        if (cachedDns != null) {
+            writeUdpIpResponse(packet, headerLen, cachedDns, outStream)
+            return
+        }
+
+        // Copy exact bytes before switching coroutines so buffer reuse never corrupts queries
+        val origHeaderCopy = packet.copyOf(dnsOffset)
+        val dnsQueryCopy = packet.copyOfRange(dnsOffset, length)
+
+        serviceScope.launch(dnsDispatcher) {
+            val upstreamResponse = resolveWithCoalescing(cacheKey, dnsQueryCopy)
+            if (upstreamResponse != null && isRunning) {
+                writeUdpIpResponse(origHeaderCopy, headerLen, upstreamResponse, outStream)
             }
         }
     }
 
-    private fun forwardToUpstreamDns(queryPacket: ByteArray, offset: Int, length: Int): ByteArray? {
-        val upstreamServers = listOf("1.1.1.1", "8.8.8.8", "1.0.0.1")
-        for (server in upstreamServers) {
+    private suspend fun resolveWithCoalescing(cacheKey: String, dnsQuery: ByteArray): ByteArray? {
+        while (isRunning) {
+            val existing = inFlightQueries[cacheKey]
+            if (existing != null) {
+                val shared = existing.await() ?: return null
+                if (shared.size < 2) return null
+                val copy = shared.copyOf()
+                copy[0] = dnsQuery[0]
+                copy[1] = dnsQuery[1]
+                return copy
+            }
+
+            val deferred = CompletableDeferred<ByteArray?>()
+            if (inFlightQueries.putIfAbsent(cacheKey, deferred) == null) {
+                var result: ByteArray? = null
+                try {
+                    result = upstreamSemaphore.withPermit {
+                        if (!isRunning) null else forwardToUpstreamDns(dnsQuery)
+                    }
+                    if (result != null) {
+                        val ttlSeconds = DnsParser.extractCacheTtlSeconds(result, result.size)
+                        if (ttlSeconds > 0) {
+                            dnsCache.put(cacheKey, result, ttlSeconds)
+                        }
+                    }
+                } finally {
+                    deferred.complete(result)
+                    inFlightQueries.remove(cacheKey, deferred)
+                }
+                return result
+            }
+        }
+        return null
+    }
+
+    private fun forwardToUpstreamDns(queryBytes: ByteArray): ByteArray? {
+        for (serverAddr in UPSTREAM_SERVERS) {
+            if (!isRunning) return null
             var socket: DatagramSocket? = null
             try {
                 socket = DatagramSocket()
-                protect(socket) // CRITICAL: Prevent looping back through VPN interface
-                socket.soTimeout = 2000
+                protect(socket)
+                socket.soTimeout = UPSTREAM_TIMEOUT_MS
 
-                val serverAddr = InetAddress.getByName(server)
-                val sendPacket = DatagramPacket(queryPacket, offset, length, serverAddr, 53)
+                val sendPacket = DatagramPacket(queryBytes, 0, queryBytes.size, serverAddr, 53)
                 socket.send(sendPacket)
 
-                val buf = ByteArray(1500)
+                val buf = ByteArray(2048)
                 val recvPacket = DatagramPacket(buf, buf.size)
                 socket.receive(recvPacket)
 
-                val result = ByteArray(recvPacket.length)
-                System.arraycopy(recvPacket.data, 0, result, 0, recvPacket.length)
-                return result
-            } catch (e: Exception) {
-                // Try next fallback upstream DNS
+                if (recvPacket.length >= 12) {
+                    val result = ByteArray(recvPacket.length)
+                    System.arraycopy(recvPacket.data, 0, result, 0, recvPacket.length)
+                    return result
+                }
+            } catch (_: Exception) {
+                // Try fallback upstream DNS
             } finally {
                 socket?.close()
             }
@@ -381,50 +508,68 @@ class AdBlockerVpnService : VpnService() {
         return null
     }
 
-    private fun buildUdpIpResponse(origIpPacket: ByteArray, dnsPayload: ByteArray): ByteArray {
+    private fun writeUdpIpResponse(
+        origIpPacket: ByteArray,
+        origHeaderLen: Int,
+        dnsPayload: ByteArray,
+        outStream: FileOutputStream
+    ) {
+        if (!isRunning || origIpPacket.size < origHeaderLen + 4) return
+
+        val ipPacket = buildUdpIpResponse(origIpPacket, origHeaderLen, dnsPayload)
+        synchronized(writeLock) {
+            if (!isRunning) return
+            try {
+                outStream.write(ipPacket)
+            } catch (e: Exception) {
+                if (isRunning) {
+                    Log.w(TAG, "Failed writing response to TUN", e)
+                }
+            }
+        }
+    }
+
+    private fun buildUdpIpResponse(
+        origIpPacket: ByteArray,
+        origHeaderLen: Int,
+        dnsPayload: ByteArray
+    ): ByteArray {
         val totalIpLen = 20 + 8 + dnsPayload.size
         val resp = ByteArray(totalIpLen)
 
         // IPv4 Header (20 bytes)
-        resp[0] = 0x45.toByte() // Version 4, Header length 5 (20 bytes)
-        resp[1] = 0x00.toByte() // TOS
+        resp[0] = 0x45.toByte()
+        resp[1] = 0x00.toByte()
         resp[2] = ((totalIpLen shr 8) and 0xFF).toByte()
         resp[3] = (totalIpLen and 0xFF).toByte()
-        resp[4] = 0x00.toByte() // Identification
+        resp[4] = 0x00.toByte()
         resp[5] = 0x00.toByte()
-        resp[6] = 0x40.toByte() // Flags: Don't Fragment
+        resp[6] = 0x40.toByte()
         resp[7] = 0x00.toByte()
-        resp[8] = 64.toByte()   // TTL
-        resp[9] = 17.toByte()   // Protocol: UDP
+        resp[8] = 64.toByte()
+        resp[9] = 17.toByte() // UDP
 
         // Swap Source & Dest IP addresses
-        // Original Dest IP becomes Source IP
         System.arraycopy(origIpPacket, 16, resp, 12, 4)
-        // Original Source IP becomes Dest IP
         System.arraycopy(origIpPacket, 12, resp, 16, 4)
 
-        // IP Checksum
         val ipChecksum = computeChecksum(resp, 0, 20)
         resp[10] = ((ipChecksum shr 8) and 0xFF).toByte()
         resp[11] = (ipChecksum and 0xFF).toByte()
 
-        // UDP Header (8 bytes)
-        // Original Dest Port becomes Source Port
-        resp[20] = origIpPacket[22]
-        resp[21] = origIpPacket[23]
-        // Original Source Port becomes Dest Port
-        resp[22] = origIpPacket[20]
-        resp[23] = origIpPacket[21]
+        // Swap UDP ports using actual incoming IP header length
+        resp[20] = origIpPacket[origHeaderLen + 2]
+        resp[21] = origIpPacket[origHeaderLen + 3]
+        resp[22] = origIpPacket[origHeaderLen]
+        resp[23] = origIpPacket[origHeaderLen + 1]
 
         val udpLen = 8 + dnsPayload.size
         resp[24] = ((udpLen shr 8) and 0xFF).toByte()
         resp[25] = (udpLen and 0xFF).toByte()
-        resp[26] = 0x00 // UDP Checksum (0 = disabled in IPv4 UDP)
+        resp[26] = 0x00
         resp[27] = 0x00
 
-        // DNS Payload
         System.arraycopy(dnsPayload, 0, resp, 28, dnsPayload.size)
-
         return resp
     }
 
@@ -443,16 +588,59 @@ class AdBlockerVpnService : VpnService() {
         return (sum.inv()) and 0xFFFF
     }
 
+    private fun registerNetworkCallback() {
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            connectivityManager = cm
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onLost(network: Network) {
+                    dnsCache.clear()
+                }
+            }
+            networkCallback = callback
+            cm.registerDefaultNetworkCallback(callback)
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to register default network callback", e)
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val cm = connectivityManager ?: return
+        val cb = networkCallback ?: return
+        try {
+            cm.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {
+        } finally {
+            networkCallback = null
+            connectivityManager = null
+        }
+    }
+
     private fun stopVpn() {
+        val pfdToClose: ParcelFileDescriptor?
+        synchronized(stateLock) {
+            startGeneration++
+            isRunning = false
+            pfdToClose = vpnInterface
+            vpnInterface = null
+        }
+
+        unregisterNetworkCallback()
+
         workerJob?.cancel()
         workerJob = null
 
         try {
-            vpnInterface?.close()
+            pfdToClose?.close()
         } catch (e: Exception) {
             Log.e(TAG, "Error closing VPN descriptor", e)
         }
-        vpnInterface = null
+
+        for ((key, deferred) in inFlightQueries) {
+            deferred.complete(null)
+            inFlightQueries.remove(key, deferred)
+        }
+        dnsCache.clear()
 
         VpnState.setActive(false)
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -460,8 +648,14 @@ class AdBlockerVpnService : VpnService() {
         Log.d(TAG, "VPN tunnel stopped.")
     }
 
+    override fun onRevoke() {
+        stopVpn()
+        super.onRevoke()
+    }
+
     override fun onDestroy() {
         stopVpn()
+        serviceScope.cancel()
         super.onDestroy()
     }
 
@@ -508,5 +702,13 @@ class AdBlockerVpnService : VpnService() {
         private const val TAG = "AdBlockerVpnService"
         const val ACTION_STOP = "com.adblocker.app.ACTION_STOP"
         private const val NOTIFICATION_ID = 1001
+        private const val MAX_DNS_THREADS = 8
+        private const val MAX_CONCURRENT_UPSTREAM = 16
+        private const val UPSTREAM_TIMEOUT_MS = 1200
+
+        private val UPSTREAM_SERVERS = arrayOf(
+            InetAddress.getByAddress(byteArrayOf(1, 1, 1, 1)),
+            InetAddress.getByAddress(byteArrayOf(8, 8, 8, 8))
+        )
     }
 }
