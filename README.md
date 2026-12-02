@@ -36,7 +36,8 @@ graph TD
 
 - **Zero Remote Proxies**: No third-party servers, no relay nodes, no cloud logging.
 - **Zero Privacy Leakage**: Your browsing history and queries never leave your device.
-- **Instant Response Time**: Blocked ad queries are answered in memory in under 1 millisecond.
+- **Instant Response Time**: Blocked ad queries are answered in memory in under 1 millisecond (`0.0.0.0` for `A`, `::` for `AAAA`, and `NODATA` for other query types to avoid resolver retries).
+- **Low Battery & CPU Usage**: Includes an in-memory TTL-aware LRU DNS cache (`DnsCache`), single-flight query coalescing, bounded upstream concurrency, and background rule/package initialization.
 
 ---
 
@@ -104,16 +105,21 @@ Ads Blocker/
 ├── android/                             # Native Android Project (Kotlin)
 │   ├── app/
 │   │   ├── build.gradle.kts
-│   │   └── src/main/
-│   │       ├── AndroidManifest.xml
-│   │       ├── assets/blocklist.txt     # In-memory bundled rules
-│   │       ├── java/com/adblocker/app/
-│   │       │   ├── MainActivity.kt               # Single-button UI with glowing aura
-│   │       │   ├── service/AdBlockerVpnService.kt# DNS-only VpnService with banking bypass
-│   │       │   ├── engine/DnsParser.kt           # On-device DNS packet parser & synthesizer
-│   │       │   ├── engine/RuleMatcher.kt         # Fast Trie/HashSet domain lookup
-│   │       │   └── model/VpnState.kt             # Reactive UI state & live stats
-│   │       └── res/                              # Modern dark UI layout & styles
+│   │   └── src/
+│   │       ├── main/
+│   │       │   ├── AndroidManifest.xml
+│   │       │   ├── assets/blocklist.txt     # In-memory bundled rules
+│   │       │   ├── java/com/adblocker/app/
+│   │       │   │   ├── MainActivity.kt               # Single-button UI with glowing aura
+│   │       │   │   ├── service/AdBlockerVpnService.kt# DNS-only VpnService with banking bypass
+│   │       │   │   ├── engine/DnsCache.kt            # TTL-aware LRU DNS response cache
+│   │       │   │   ├── engine/DnsParser.kt           # On-device DNS packet parser & synthesizer
+│   │       │   │   ├── engine/RuleMatcher.kt         # Fast HashSet domain lookup
+│   │       │   │   └── model/VpnState.kt             # Reactive UI state & live stats
+│   │       │   └── res/                              # Modern dark UI layout & styles
+│   │       └── test/
+│   │           └── java/com/adblocker/app/engine/
+│   │               └── DnsEngineTest.kt              # DNS parser, cache & rule matcher unit tests
 │   ├── build.gradle.kts
 │   ├── settings.gradle.kts
 │   └── gradlew                          # Gradle wrapper executable
@@ -139,9 +145,9 @@ Ads Blocker/
 
 ### Android
 ```bash
-# Build Debug APK locally
+# Run unit tests and build Debug APK locally
 cd android
-./gradlew assembleDebug
+./gradlew testDebugUnitTest assembleDebug
 
 # Output APK location:
 # android/app/build/outputs/apk/debug/app-debug.apk
