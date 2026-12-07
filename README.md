@@ -171,7 +171,7 @@ xcodebuild -project AdsBlocker.xcodeproj \
 The GitHub Actions workflow ([`.github/workflows/build.yml`](.github/workflows/build.yml)) targets a **self-hosted Apple Silicon macOS runner** (`[self-hosted, macOS, ARM64]`) instead of GitHub-hosted runners so builds run locally without macOS runner queue timeouts and reuse local Gradle/DerivedData caches.
 
 ### Pipeline Behavior
-- **Path-filtered triggers:** On `push` and `pull_request` to `main`, `build-android` runs only when `android/**`, `rules/**`, or `.github/workflows/**` change, and `build-ios` runs only when `ios/**`, `rules/**`, or `.github/workflows/**` change.
+- **Path-filtered triggers:** On `push` to `main`, `build-android` runs only when `android/**`, `rules/**`, or `.github/workflows/**` change, and `build-ios` runs only when `ios/**`, `rules/**`, or `.github/workflows/**` change.
 - **Manual full build:** Triggering `workflow_dispatch` from the GitHub Actions tab always runs both `build-android` (unit tests + Debug/Release APKs) and `build-ios`.
 - **Single-pass Gradle & incremental Xcode:** Android runs `./gradlew testDebugUnitTest assembleDebug assembleRelease` with `org.gradle.caching=true` and `org.gradle.parallel=true` (`android/gradle.properties`); iOS runs incremental `xcodebuild` without `clean`.
 
@@ -185,7 +185,7 @@ cd ~/actions-runner
 ```
 
 - **Local prerequisites:** JDK 17 (`/Library/Java/JavaVirtualMachines/jdk-17.0.2.jdk` or `java_home -v 17`), Android SDK (`~/Library/Android/sdk`), and Xcode (`xcode-select -p` pointing to `/Applications/Xcode.app/Contents/Developer`).
-- **Availability & security:** Keep this Mac awake/online for jobs to execute, and keep the repository **private** when using a self-hosted runner on a personal machine so untrusted pull requests cannot execute code locally.
+- **Availability & security:** Keep this Mac awake/online for jobs to execute. `pull_request` triggers are disabled so external fork PRs cannot execute code on this self-hosted runner—only `push` to `main` and `workflow_dispatch` run.
 
 ---
 

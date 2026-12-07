@@ -3,8 +3,6 @@ name: CI/CD Pipeline - Ads Blocker (Android & iOS)
 on:
   push:
     branches: [ "main" ]
-  pull_request:
-    branches: [ "main" ]
   workflow_dispatch:
 
 concurrency:
