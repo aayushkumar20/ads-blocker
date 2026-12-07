@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ads Blocker — 100% On-Device Ad Blocker for Android &amp; iOS</title>
+  <meta name="description" content="Native Kotlin (Android) and SwiftUI (iOS) on-device DNS ad blocker. Blocks 77,620+ ad and tracker domains locally with zero servers, zero logging, and guaranteed banking app safety.">
+  <meta property="og:title" content="Ads Blocker — Native Android &amp; iOS On-Device DNS Sinkhole">
+  <meta property="og:description" content="Zero-server, privacy-first ad blocker for Android &amp; iOS with 77,620+ filter rules and automatic banking app bypass.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://aayushkumar20.github.io/ads-blocker/">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230B0E14'/%3E%3Ccircle cx='32' cy='32' r='22' fill='%23151B26' stroke='%2300E676' stroke-width='3'/%3E%3Cpath d='M32 16v14' stroke='%2300E676' stroke-width='4' stroke-linecap='round'/%3E%3Cpath d='M22.5 22.5a13 13 0 1 0 19 0' fill='none' stroke='%2300E676' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="bg-grid" aria-hidden="true"></div>
+  <div class="bg-glow" aria-hidden="true"></div>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="#top" class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span class="brand-text">ADS BLOCKER</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#architecture">Architecture</a>
+        <a href="#banking-safety">Banking Safety</a>
+        <a href="#screenshots">Screenshots</a>
+        <a href="#install">Download</a>
+        <a href="https://github.com/aayushkumar20/ads-blocker" class="nav-cta" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero container">
+      <div class="hero-copy">
+        <div class="pill-row">
+          <span class="pill pill-green">100% On-Device</span>
+          <span class="pill pill-blue">Android &amp; iOS</span>
+          <span class="pill">Zero Servers</span>
+        </div>
+        <h1>Block ads everywhere.<br><span class="text-gradient">Zero servers. Zero tracking.</span></h1>
+        <p class="hero-subtitle">
+          A native DNS sinkhole built with <strong>Kotlin</strong> on Android and <strong>SwiftUI + NetworkExtension</strong> on iOS. Filters <strong>77,620+</strong> ad and tracker domains locally in under 1ms with a single On/Off toggle—while keeping your banking and HTTPS traffic completely untouched.
+        </p>
+
+        <div class="hero-actions">
+          <a href="https://github.com/aayushkumar20/ads-blocker/raw/main/releases/AdsBlocker-v1.0.0.apk" class="btn btn-primary">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>
+            </svg>
+            Download Android APK (v1.0.0)
+          </a>
+          <a href="https://github.com/aayushkumar20/ads-blocker/actions" class="btn btn-secondary" target="_blank" rel="noopener noreferrer">
+            Latest CI Builds
+          </a>
+          <a href="https://github.com/aayushkumar20/ads-blocker" class="btn btn-ghost" target="_blank" rel="noopener noreferrer">
+            View Source
+          </a>
+        </div>
+
+        <div class="stats-strip">
+          <div class="stat-item">
+            <span class="stat-value">77,620+</span>
+            <span class="stat-label">Blocklist Rules</span>
+          </div>
+          <div class="stat-item">
+            <span class="stat-value">&lt; 1 ms</span>
+            <span class="stat-label">In-Memory Lookup</span>
+          </div>
+          <div class="stat-item">
+            <span class="stat-value">0 Bytes</span>
+            <span class="stat-label">Sent to Third Parties</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="hero-demo">
+        <div class="phone-card" id="demo-card">
+          <div class="phone-top">
+            <span class="phone-title">ADS BLOCKER</span>
+            <span class="phone-sub">77,620+ Filters • On-Device Loopback</span>
+          </div>
+
+          <button type="button" class="power-btn active" id="power-toggle" aria-pressed="true" aria-label="Toggle ad protection simulation">
+            <span class="power-aura" aria-hidden="true"></span>
+            <span class="power-ring" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="54" height="54" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                <path d="M12 3v9"/>
+                <path d="M6.8 6.8a8 8 0 1 0 10.4 0"/>
+              </svg>
+            </span>
+          </button>
+
+          <div class="demo-status">
+            <span class="status-badge active" id="status-badge">PROTECTION ACTIVE</span>
+            <p class="status-hint" id="status-hint">Tap the power button to test the live toggle</p>
+          </div>
+
+          <div class="demo-metrics">
+            <div class="metric-box">
+              <span class="metric-label">Queries Blocked</span>
+              <span class="metric-value" id="blocked-count">1,248</span>
+            </div>
+            <div class="metric-box">
+              <span class="metric-label">Banking Bypass</span>
+              <span class="metric-value metric-blue">Protected</span>
+            </div>
+          </div>
+
+          <div class="live-log" id="live-log" aria-live="polite">
+            <div class="log-row blocked"><span class="log-tag">BLOCK</span><code>googleads.g.doubleclick.net</code><span>0.0.0.0</span></div>
+            <div class="log-row blocked"><span class="log-tag">BLOCK</span><code>ads.applovin.com</code><span>0.0.0.0</span></div>
+            <div class="log-row allow"><span class="log-tag">ALLOW</span><code>api.github.com</code><span>1.1.1.1</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture" class="section container">
+      <div class="section-head">
+        <span class="eyebrow">Architecture</span>
+        <h2>100% Local Loopback. Zero Proxy Servers.</h2>
+        <p>Commercial VPN blockers tunnel all your private traffic through external servers. Ads Blocker intercepts only local DNS packets on-device.</p>
+      </div>
+
+      <div class="flow-diagram">
+        <div class="flow-node">
+          <span class="flow-step">01</span>
+          <h3>Phone Apps &amp; Browsers</h3>
+          <p>App or game SDK issues a DNS lookup (port 53) before fetching a banner, interstitial, or tracker.</p>
+        </div>
+        <div class="flow-arrow" aria-hidden="true">→</div>
+        <div class="flow-node highlight">
+          <span class="flow-step">02</span>
+          <h3>On-Device DNS Engine</h3>
+          <p>Checks the TTL-aware <code>DnsCache</code> and 77,620+ domain <code>HashSet</code> in memory in under 1 millisecond.</p>
+        </div>
+        <div class="flow-arrow" aria-hidden="true">→</div>
+        <div class="flow-split">
+          <div class="flow-branch branch-block">
+            <strong>Ad / Tracker Match</strong>
+            <span>Instant sinkhole: <code>0.0.0.0</code> (A), <code>::</code> (AAAA), or <code>NODATA</code></span>
+          </div>
+          <div class="flow-branch branch-allow">
+            <strong>Clean Domain</strong>
+            <span>Single-flight forwarded to <code>1.1.1.1</code>; HTTPS traffic stays direct</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="feature-grid">
+        <article class="card">
+          <h3>Low Battery &amp; CPU Overhead</h3>
+          <p>Built with an in-memory TTL-aware LRU <code>DnsCache</code>, single-flight query coalescing, bounded upstream concurrency, and background rule loading.</p>
+        </article>
+        <article class="card">
+          <h3>Blocks In-App &amp; Game Ads</h3>
+          <p>Filters endpoints for major mobile ad SDKs including Google AdMob, Unity Ads, AppLovin, IronSource, Vungle, InMobi, and Chartboost.</p>
+        </article>
+        <article class="card">
+          <h3>Native on Both Platforms</h3>
+          <p>Android uses Kotlin Coroutines + <code>VpnService</code>; iOS uses SwiftUI + <code>NEPacketTunnelProvider</code> NetworkExtension.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="banking-safety" class="section container">
+      <div class="section-head">
+        <span class="eyebrow">Guaranteed Banking Safety</span>
+        <h2>Designed Never to Break Banking or UPI Apps</h2>
+        <p>Financial apps enforce strict TLS pinning and anti-VPN checks. Ads Blocker keeps payment flows completely outside the tunnel.</p>
+      </div>
+
+      <div class="safety-grid">
+        <div class="card">
+          <span class="safety-num">1</span>
+          <h3>DNS-Only Route (<code>/32</code>)</h3>
+          <p>Routes only the local DNS address (<code>10.233.0.2/32</code>)—never <code>0.0.0.0/0</code>. All HTTPS sockets and bank transactions go directly over Wi-Fi or 5G.</p>
+        </div>
+        <div class="card">
+          <span class="safety-num">2</span>
+          <h3>Zero SSL MITM</h3>
+          <p>No custom root certificates are installed. Apps using strict certificate pinning (Google Pay, PhonePe, Chase, PayPal, Revolut, HDFC, SBI) run unmodified.</p>
+        </div>
+        <div class="card">
+          <span class="safety-num">3</span>
+          <h3>Dynamic App Auto-Bypass</h3>
+          <p>On Android, installed banking, UPI, wallet, and investment apps are automatically excluded via <code>addDisallowedApplication(packageName)</code>.</p>
+        </div>
+        <div class="card">
+          <span class="safety-num">4</span>
+          <h3>Financial Domain Safeguard</h3>
+          <p>Core banking, OTP, and payment gateway domains are permanently whitelisted in memory alongside Google Messages, Jio, and Amazon bypasses.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="screenshots" class="section container">
+      <div class="section-head">
+        <span class="eyebrow">Real App Previews</span>
+        <h2>Built Native for iOS &amp; Android</h2>
+        <p>Consistent dark UI with a glowing status aura and zero clutter.</p>
+      </div>
+
+      <div class="screenshots-grid">
+        <figure class="shot-card">
+          <div class="shot-frame">
+            <img src="assets/ios_real_screenshot.png" alt="Ads Blocker iOS SwiftUI app screenshot" loading="lazy">
+          </div>
+          <figcaption>
+            <strong>iOS App</strong>
+            <span>SwiftUI &amp; NEPacketTunnelProvider</span>
+          </figcaption>
+        </figure>
+        <figure class="shot-card">
+          <div class="shot-frame">
+            <img src="assets/android_real_screenshot.png" alt="Ads Blocker Android Kotlin Material 3 app screenshot" loading="lazy">
+          </div>
+          <figcaption>
+            <strong>Android App</strong>
+            <span>Kotlin, Material 3 &amp; VpnService</span>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section id="install" class="section container">
+      <div class="install-box">
+        <div class="install-grid">
+          <div>
+            <span class="eyebrow">Get Started</span>
+            <h2>Install or Build From Source</h2>
+            <p class="install-copy">Sideload the signed debug/release APK on Android, or build the SwiftUI + PacketTunnel scheme in Xcode for iOS.</p>
+            <div class="hero-actions">
+              <a href="https://github.com/aayushkumar20/ads-blocker/raw/main/releases/AdsBlocker-v1.0.0.apk" class="btn btn-primary">Download APK v1.0.0 (6.7 MB)</a>
+              <a href="https://github.com/aayushkumar20/ads-blocker/actions" class="btn btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Actions Artifacts</a>
+            </div>
+          </div>
+
+          <div class="code-stack">
+            <div class="code-card">
+              <div class="code-title">Android (Test &amp; Build APK)</div>
+              <pre><code>cd android
+./gradlew testDebugUnitTest assembleDebug</code></pre>
+            </div>
+            <div class="code-card">
+              <div class="code-title">iOS (Xcode Simulator Build)</div>
+              <pre><code>cd ios
+xcodebuild -project AdsBlocker.xcodeproj \
+  -scheme AdsBlocker \
+  -destination 'generic/platform=iOS Simulator' \
+  build CODE_SIGNING_ALLOWED=NO</code></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>Ads Blocker</strong>
+        <span>• Native Kotlin &amp; SwiftUI On-Device DNS Sinkhole</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/aayushkumar20/ads-blocker" target="_blank" rel="noopener noreferrer">Repository</a>
+        <a href="https://github.com/aayushkumar20/ads-blocker/actions" target="_blank" rel="noopener noreferrer">CI/CD Pipeline</a>
+        <a href="https://github.com/aayushkumar20/ads-blocker/blob/main/rules/blocklist.txt" target="_blank" rel="noopener noreferrer">Blocklist Rules</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
